@@ -1,38 +1,80 @@
 import streamlit as st
-from openai import OpenAI, RateLimitError
+from openai import OpenAI, RateLimitError, APIError
 from dotenv import load_dotenv
+from PyPDF2 import PdfReader
+from docx import Document
+from io import BytesIO
 import os
 import base64
-import time
+import mimetypes
 
-# Optional imports for reading docs
-try:
-    from PyPDF2 import PdfReader
-    import docx
-except ImportError:
-    pass
+# ------------------------------------------
+# Streamlit Setup
+# ------------------------------------------
+st.set_page_config(
+    page_title="Academic Improvement Assistant",
+    page_icon="📘"
+)
+
+st.title("🎓 Academic Improvement Assistant")
+
+st.write(
+    "Upload your academic work and receive "
+    "AI-powered improvement suggestions!"
+)
 
 # ------------------------------------------
 # Load API Key
 # ------------------------------------------
 load_dotenv()
-openai_api_key = os.getenv("OPENAI_API_KEY")
+
+try:
+    openai_api_key = st.secrets["OPENAI_API_KEY"]
+except Exception:
+    openai_api_key = os.getenv("OPENAI_API_KEY")
 
 if not openai_api_key:
-    st.error("❌ OpenAI API key not found. Add it to your .env file or Streamlit secrets.")
+    st.error("OpenAI API key not found.")
     st.stop()
 
-client = OpenAI(api_key=openai_api_key)
+client = OpenAI(
+    api_key=openai_api_key,
+    max_retries=0,
+    timeout=60.0
+)
 
 # ------------------------------------------
-# Streamlit App Setup
+# Session State
 # ------------------------------------------
-st.set_page_config(page_title="🎓 Academic Improvement Assistant", page_icon="📘")
-st.title("🎓 Academic Improvement Assistant")
-st.write("Upload your academic work (PDF, DOCX, TXT, or image) and get AI-powered improvement suggestions!")
-
 if "messages" not in st.session_state:
     st.session_state.messages = []
+
+# ------------------------------------------
+# Cached Document Extraction
+# ------------------------------------------
+@st.cache_data(show_spinner=False)
+def extract_text(file_bytes, extension):
+
+    text = ""
+
+    if extension == "pdf":
+        pdf = PdfReader(BytesIO(file_bytes))
+
+        for page in pdf.pages:
+            text += page.extract_text() or ""
+
+    elif extension == "docx":
+        doc = Document(BytesIO(file_bytes))
+
+        text = "\n".join(
+            p.text for p in doc.paragraphs
+        )
+
+    elif extension == "txt":
+        text = file_bytes.decode("utf-8", errors="replace")
+
+    return text
+
 
 # ------------------------------------------
 # File Upload
@@ -45,116 +87,264 @@ uploaded_file = st.file_uploader(
 extracted_text = ""
 image_uploaded = False
 base64_image = None
+image_mime = None
 
 if uploaded_file:
-    file_type = uploaded_file.type
 
-    if file_type == "application/pdf":
-        from PyPDF2 import PdfReader
-        pdf = PdfReader(uploaded_file)
-        for page in pdf.pages:
-            extracted_text += page.extract_text() or ""
+    extension = uploaded_file.name.rsplit(".", 1)[-1].lower()
+    file_bytes = uploaded_file.getvalue()
 
-    elif file_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-        import docx
-        doc = docx.Document(uploaded_file)
-        extracted_text = "\n".join([p.text for p in doc.paragraphs])
-
-    elif file_type == "text/plain":
-        extracted_text = uploaded_file.read().decode("utf-8")
-
-    elif "image" in file_type:
-        image_uploaded = True
-        bytes_data = uploaded_file.read()
-        base64_image = base64.b64encode(bytes_data).decode("utf-8")
-        st.image(bytes_data, caption="Uploaded Image", use_container_width=True)
-
-    if extracted_text:
-        st.success("✅ File text extracted successfully!")
-    elif image_uploaded:
-        st.success("✅ Image uploaded successfully!")
-
-# ------------------------------------------
-# User Prompt
-# ------------------------------------------
-user_input = st.text_input("💬 What do you want feedback on? (e.g.,technical clarity,completeness,project explanation,implementation detail,report ,structure and innovation subject knowledge)")
-
-if st.button("Get Suggestions") and uploaded_file:
-    with st.spinner("🤔 Analyzing your work... please wait."):
+    if extension in ["pdf", "docx", "txt"]:
 
         try:
-            # If it's a text-based document
-            if not image_uploaded:
-                content = extracted_text if extracted_text else "No readable text found."
-                messages = [
-                    {"role": "system", "content": "You are an academic mentor. Give constructive, subject-specific improvement suggestions."},
-                    {"role": "user", "content": f"Here is my academic work:\n{content}\nProvide detailed feedback about {user_input}."}
-                ]
+            extracted_text = extract_text(
+                file_bytes, extension
+            )
 
-                response = None
-                try:
-                    response = client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=messages
-                    )
-                except RateLimitError:
-                    st.warning("⚠️ Too many requests. Retrying in 10 seconds...")
-                    time.sleep(10)
-                    response = client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=messages
-                    )
-
-                feedback = response.choices[0].message.content
-
-            # If it's an image
+            if extracted_text.strip():
+                st.success(
+                    "✅ File text extracted successfully!"
+                )
             else:
-                try:
-                    response = client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=[
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "text", "text": f"Please analyze this image of my academic work and suggest improvements related to {user_input}."},
-                                    {"type": "image_url", "image_url": f"data:image/jpeg;base64,{base64_image}"}
-                                ]
-                            }
-                        ],
-                    )
-                except RateLimitError:
-                    st.warning("⚠️ Too many requests. Retrying in 10 seconds...")
-                    time.sleep(10)
-                    response = client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=[
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "text", "text": f"Please analyze this image of my academic work and suggest improvements related to {user_input}."},
-                                    {"type": "image_url", "image_url": f"data:image/jpeg;base64,{base64_image}"}
-                                ]
-                            }
-                        ],
-                    )
-
-                feedback = response.choices[0].message.content
-
-            st.session_state.messages.append({"role": "user", "content": user_input})
-            st.session_state.messages.append({"role": "assistant", "content": feedback})
-            st.success("✅ Feedback generated successfully!")
+                st.warning(
+                    "No readable text found in this file."
+                )
 
         except Exception as e:
-            st.error("⚠️ The AI is busy or your request limit was reached. Please try again later.")
-            st.stop()
+            st.error(f"Document extraction failed: {e}")
+
+    elif extension in ["jpg", "jpeg", "png"]:
+
+        image_uploaded = True
+
+        image_mime = mimetypes.guess_type(
+            uploaded_file.name
+        )[0] or "image/jpeg"
+
+        base64_image = base64.b64encode(
+            file_bytes
+        ).decode("utf-8")
+
+        st.image(
+            file_bytes,
+            caption="Uploaded Academic Work",
+            use_container_width=True
+        )
+
+        st.success("✅ Image uploaded successfully!")
+
 
 # ------------------------------------------
-# Display Feedback (Latest First)
+# Feedback Prompt
+# ------------------------------------------
+with st.form("feedback_form"):
+
+    user_input = st.text_input(
+        "💬 What do you want feedback on?",
+        placeholder=(
+            "Technical clarity, completeness, "
+            "project explanation, report structure..."
+        )
+    )
+
+    submitted = st.form_submit_button(
+        "Get Suggestions"
+    )
+
+
+# ------------------------------------------
+# AI Response Function
+# ------------------------------------------
+def get_ai_feedback(prompt, image=None):
+
+    if image:
+
+        content = [
+            {
+                "type": "text",
+                "text": prompt
+            },
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": image
+                }
+            }
+        ]
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are an academic mentor. "
+                    "Give constructive and subject-specific "
+                    "improvement suggestions."
+                )
+            },
+            {
+                "role": "user",
+                "content": content
+            }
+        ]
+
+    else:
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are an academic mentor. "
+                    "Give constructive, accurate and "
+                    "subject-specific feedback."
+                )
+            },
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ]
+
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=messages,
+        max_tokens=800,
+        temperature=0.3
+    )
+
+    return response.choices[0].message.content
+
+
+# ------------------------------------------
+# Generate Suggestions
+# ------------------------------------------
+if submitted:
+
+    if not uploaded_file:
+        st.warning("Please upload a file first.")
+
+    elif not user_input.strip():
+        st.warning("Please enter your feedback request.")
+
+    elif not image_uploaded and not extracted_text.strip():
+        st.warning("The uploaded document has no readable text.")
+
+    else:
+
+        MAX_CHARS = 12000
+
+        if not image_uploaded:
+
+            content = extracted_text[:MAX_CHARS]
+
+            if len(extracted_text) > MAX_CHARS:
+                st.info(
+                    "Only the first 12,000 characters "
+                    "will be analyzed."
+                )
+
+            prompt = f"""
+            Here is my academic work:
+
+            {content}
+
+            Please provide feedback about:
+            {user_input}
+
+            Give constructive suggestions.
+            Use simple and clear language.
+            """
+
+            image_url = None
+
+        else:
+
+            prompt = f"""
+            Analyze this image of my academic work.
+
+            Provide suggestions related to:
+            {user_input}
+
+            Give clear and constructive feedback.
+            """
+
+            image_url = (
+                f"data:{image_mime};base64,{base64_image}"
+            )
+
+        try:
+
+            with st.spinner(
+                "🤔 Analyzing your work..."
+            ):
+
+                feedback = get_ai_feedback(
+                    prompt,
+                    image_url
+                )
+
+            if feedback:
+
+                st.session_state.messages.append(
+                    {
+                        "role": "user",
+                        "content": user_input
+                    }
+                )
+
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": feedback
+                    }
+                )
+
+                st.success(
+                    "✅ Feedback generated successfully!"
+                )
+
+        except RateLimitError as e:
+
+            error = str(e).lower()
+
+            if "insufficient_quota" in error:
+                st.error(
+                    "OpenAI API quota or billing limit "
+                    "reached. Check your API usage and billing."
+                )
+            else:
+                st.warning(
+                    "OpenAI request limit reached. "
+                    "Please wait before submitting again."
+                )
+
+        except APIError as e:
+
+            st.error(
+                f"OpenAI API error: {e}"
+            )
+
+        except Exception as e:
+
+            st.error(
+                f"An unexpected error occurred: {e}"
+            )
+
+
+# ------------------------------------------
+# Display Conversation
 # ------------------------------------------
 st.subheader("🗨️ Conversation (Latest First)")
-for msg in reversed(st.session_state.messages):
-    if msg["role"] == "user":
-        st.markdown(f"**👩‍🎓 You:** {msg['content']}")
-    else:
-        st.markdown(f"**🤖 Assistant:** {msg['content']}")
 
+for msg in reversed(st.session_state.messages):
+
+    if msg["role"] == "user":
+
+        st.markdown(
+            f"**👩‍🎓 You:** {msg['content']}"
+        )
+
+    else:
+
+        st.markdown(
+            f"**🤖 Assistant:** {msg['content']}"
+        )
