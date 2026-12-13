@@ -38,7 +38,7 @@ if not openai_api_key:
     st.stop()
 
 client = OpenAI(
-    api_key=openai_api_key,
+    api_key=os.openai_api_key,
     max_retries=2,
     timeout=60.0
 )
