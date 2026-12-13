@@ -39,7 +39,7 @@ if not openai_api_key:
 
 client = OpenAI(
     api_key=openai_api_key,
-    max_retries=0,
+    max_retries=2,
     timeout=60.0
 )
 
